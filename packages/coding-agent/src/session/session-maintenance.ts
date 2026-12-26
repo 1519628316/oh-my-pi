@@ -83,7 +83,7 @@ import {
 import { modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
 import { isRecord, logger, prompt, toError, withLoopPhase } from "@oh-my-pi/pi-utils";
-import { createSpotlightClient } from "../spotlight/access";
+import { createSpotlightClient, type CreateSpotlightClientOptions } from "../spotlight/access";
 import type { SpotlightClient } from "../spotlight/client";
 import { cfgSpotlightThinking } from "../spotlight/settings";
 import { StencilCredential } from "../stencil/credential";
@@ -741,6 +741,8 @@ export interface SessionShakeOptions {
 	 * policy block, or error) so callers can skip to the next compaction method.
 	 */
 	requireSpotlight?: boolean;
+	/** Ask Spotlight even while a cached refusal of the account stands: the user chose Spotlight by name. */
+	ignoreSpotlightDenial?: boolean;
 	/** Optional Spotlight ranker override (used by tests and callers reusing an existing client). */
 	spotlightClient?: SpotlightRanker;
 }
@@ -1376,7 +1378,8 @@ export class SessionMaintenance {
 			let candidates = collectAllShakeRegions(branchEntries, this.#tokenizer, config);
 			if (opts.toolResultsOnly) candidates = candidates.filter(region => region.kind === "toolResult");
 			let ownedClient: SpotlightClient | undefined;
-			const client = opts.spotlightClient ?? (ownedClient = this.#spotlightClient());
+			const client =
+				opts.spotlightClient ?? (ownedClient = this.#spotlightClient({ ignoreDenial: opts.ignoreSpotlightDenial }));
 			try {
 				ranking = await rankShakeRegionsWithSpotlight(branchEntries, candidates, {
 					client,
@@ -1487,8 +1490,9 @@ export class SessionMaintenance {
 	 * A Spotlight client on the session's Stencil credential and model provider; the caller closes it. Ranks contextual
 	 * compaction and backs {@link probeSpotlightAccess}.
 	 */
-	#spotlightClient(): SpotlightClient {
+	#spotlightClient(options: Pick<CreateSpotlightClientOptions, "ignoreDenial"> = {}): SpotlightClient {
 		return createSpotlightClient(this.#host.settings, {
+			...options,
 			sessionProvider: () => this.#model?.provider,
 			sessionId: () => this.#host.sessionManager.getSessionId(),
 			credential: new StencilCredential(this.#host.modelRegistry.authStorage),
@@ -1574,6 +1578,7 @@ export class SessionMaintenance {
 			signal?: AbortSignal;
 			spotlightClient?: SpotlightRanker;
 			requireSpotlight?: boolean;
+			ignoreSpotlightDenial?: boolean;
 		} = {},
 	): Promise<ShakeResult> {
 		const targetTokens =
@@ -1583,6 +1588,7 @@ export class SessionMaintenance {
 			query,
 			useSpotlight: true,
 			requireSpotlight: opts.requireSpotlight,
+			ignoreSpotlightDenial: opts.ignoreSpotlightDenial,
 			signal: opts.signal,
 			spotlightClient: opts.spotlightClient,
 		});
@@ -1854,6 +1860,7 @@ export class SessionMaintenance {
 								targetTokens,
 								signal: compactionSignal,
 								requireSpotlight: true,
+								ignoreSpotlightDenial: explicitSpotlight,
 							})
 						: await this.shake("elide", {
 								config: { ...AGGRESSIVE_SHAKE_CONFIG, targetTokens },

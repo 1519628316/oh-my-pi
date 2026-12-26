@@ -4,11 +4,12 @@
  */
 import { stencilCloudUrl } from "@oh-my-pi/pi-catalog/wire/stencil-cloud";
 import { getAgentDbPath } from "@oh-my-pi/pi-utils";
+import { STREAM_AUTH_PROVIDER } from "@oh-my-pi/pi-wire";
 import { cfgNoSpotlight, cfgOffline } from "../config/auxiliary-model-policy";
 import type { Settings } from "../config/settings";
 import type { AuthStorage } from "../session/auth-storage";
 import { peekStencilAuth, type StencilCredential } from "../stencil/credential";
-import { SpotlightClient, spotlightAccess } from "./client";
+import { forgetSpotlightDenial, SpotlightClient, spotlightAccess } from "./client";
 import { cfgSpotlightExperimentEnabled, cfgSpotlightModel, cfgSpotlightTimeoutMs, cfgSpotlightUrl } from "./settings";
 
 /**
@@ -38,6 +39,8 @@ export interface CreateSpotlightClientOptions {
 	credential?: StencilCredential;
 	/** Defaults to `spotlight.timeoutMs`. */
 	timeoutMs?: number;
+	/** See {@link SpotlightClientOptions.ignoreDenial}. */
+	ignoreDenial?: boolean;
 }
 
 /**
@@ -53,10 +56,24 @@ export function createSpotlightClient(settings: Settings, options: CreateSpotlig
 		timeoutMs: options.timeoutMs ?? cfgSpotlightTimeoutMs.get(settings),
 		credential: options.credential,
 		allowRequest: () => spotlightAllowed(settings, options.sessionProvider?.(), url),
+		ignoreDenial: options.ignoreDenial,
 		sessionId: options.sessionId,
 		storage,
 		...(storage && { probeLockPath: `${getAgentDbPath(settings.getAgentDir())}.spotlight-access` }),
 	});
+}
+
+/**
+ * After a sign-in to `provider`, drops the cached Spotlight denials of every stored Stencil login, so the next request
+ * asks again: the user may have signed in because the account gained access. Other providers' sign-ins change nothing.
+ */
+export function forgetSpotlightDenialsAfterLogin(settings: Settings, authStorage: AuthStorage, provider: string): void {
+	if (provider !== STREAM_AUTH_PROVIDER) return;
+	const url = cfgSpotlightUrl.get(settings);
+	const storage = settings.getStorage();
+	for (const { credential } of authStorage.credentials.list(provider)) {
+		forgetSpotlightDenial(url, credential.type === "oauth" ? credential.access : credential.key, storage);
+	}
 }
 
 /** What is known, without the network, of whether Spotlight serves a session; see {@link spotlightSessionAccess}. */

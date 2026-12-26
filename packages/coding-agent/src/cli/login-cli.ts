@@ -16,6 +16,7 @@ import { ModelRegistry } from "../config/model-registry";
 import { Settings } from "../config/settings";
 import { discoverAuthStorage, loadCliExtensionProviders } from "../sdk";
 import { credentialStoreLabel } from "../session/auth-broker-config";
+import { forgetSpotlightDenialsAfterLogin } from "../spotlight/access";
 import { formatLoginIdentity, loginFollowUps, pickOAuthProvider, runTerminalOAuthLogin } from "./oauth-terminal";
 
 /**
@@ -52,17 +53,19 @@ export async function runLoginCommand(provider: string | undefined): Promise<voi
 			process.stdout.write(chalk.yellow(`No credentials were stored for ${info.name}.\n`));
 			return;
 		}
+		const credentialProvider = info.storeCredentialsAs ?? info.id;
+		forgetSpotlightDenialsAfterLogin(settings, authStorage, credentialProvider);
 		// A provider-scoped online refresh re-runs discovery with the new
 		// credential; a fresh cache row fetched before login would otherwise hide
 		// the unlocked models until its TTL expires (#5780).
-		await modelRegistry.refreshProvider(info.storeCredentialsAs ?? info.id, "online");
+		await modelRegistry.refreshProvider(credentialProvider, "online");
 
 		const who = formatLoginIdentity(identity);
 		process.stdout.write(chalk.green(`\nLogged in to ${providerDisplayName(info.id)}${who ? ` as ${who}` : ""}\n`));
 		for (const { tone, text } of loginFollowUps(info.id, identity, `\`${APP_NAME} login ${info.id}\``)) {
 			process.stdout.write(tone === "warning" ? `\n${chalk.yellow(text)}\n\n` : `${chalk.dim(text)}\n`);
 		}
-		const destination = await credentialStoreLabel(info.storeCredentialsAs ?? info.id);
+		const destination = await credentialStoreLabel(credentialProvider);
 		process.stdout.write(chalk.dim(`Credentials saved to ${destination}\n`));
 	} catch (error) {
 		process.exitCode = 1;

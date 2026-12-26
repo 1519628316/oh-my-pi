@@ -669,7 +669,7 @@ import {
 	type ShakeResult,
 	type SpotlightRanker,
 } from "./compaction";
-import { spotlightSessionAccess } from "../spotlight/access";
+import { forgetSpotlightDenialsAfterLogin, spotlightSessionAccess } from "../spotlight/access";
 import type { IdleCompactionTrigger } from "./compaction/labels";
 import {
 	COMPACTION_CHECK_NONE,
@@ -10762,9 +10762,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * Provider-scoped `online` (not the default all-provider `online-if-uncached`):
 	 * a fresh authoritative cache row fetched before login would otherwise satisfy
 	 * the refresh and leave the new credential's models undiscovered (#5780).
+	 * A Stencil sign-in also drops cached Spotlight refusals.
 	 */
 	async refreshAfterLogin(providerId: string): Promise<void> {
 		const provider = getOAuthCredentialProvider(providerId);
+		forgetSpotlightDenialsAfterLogin(this.settings, this.#modelRegistry.authStorage, provider);
 		await this.modelRegistry.refreshProvider(provider, "online");
 		await this.refreshScopedModels();
 		await this.#models.adoptDefaultModel(provider);

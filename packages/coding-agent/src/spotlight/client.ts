@@ -12,7 +12,10 @@ import type { SpotlightThinking } from "./types";
 const ACCESS_TIMEOUT_MS = 5_000;
 /** Retry inconclusive access checks at most once per minute across sessions and processes. */
 const ACCESS_RETRY_MS = 60_000;
-/** How long a refusal of the account (403 `waitlisted`/`forbidden`, or a 402) stands before it asks again. */
+/**
+ * How long a refusal of the account (403 `waitlisted`/`forbidden`, or a 402) stands before it asks again, unless the
+ * user asks ({@link SpotlightClientOptions.ignoreDenial}) or signs in again ({@link forgetSpotlightDenial}).
+ */
 export const DENIED_BACKOFF_MS = 6 * 60 * 60_000;
 /**
  * A 402 (no usable plan, no credit, past due) ends when the account pays, so it is re-checked with a bodyless GET
@@ -168,6 +171,16 @@ export function spotlightAccess(url: string, token: string, storage?: AgentStora
 	return verdict.access;
 }
 
+/** Drops a cached denial of `token`'s account at `url`, so its next request is sent. Called after a Stencil sign-in. */
+export function forgetSpotlightDenial(url: string, token: string, storage?: AgentStorageApi | null): void {
+	const key = accountKey(url, token);
+	if (standingVerdict(key, storage, { fresh: true })?.access !== "denied") return;
+	if (storage) {
+		storage.setCache(ACCESS_CACHE_PREFIX + key, "", 0);
+		cacheFor(storage).verdicts.delete(key);
+	} else processVerdicts.delete(key);
+}
+
 /**
  * What a non-200 answer says: Cloud's `{ error, message }`, else the text of whatever answered in Cloud's place. A
  * Cloudflare challenge or an HTML page (a firewall block, a proxy's error page) reduces to one line, tagged with its
@@ -248,6 +261,11 @@ export interface SpotlightClientOptions {
 	credential?: StencilCredential;
 	/** Whether this request is permitted by the active session's auxiliary-model policy. */
 	allowRequest?: () => boolean;
+	/**
+	 * Send rankings even while a cached denial of the account stands, for work the user asked for by name: the account
+	 * may have gained access since. The answer replaces the cached verdict.
+	 */
+	ignoreDenial?: boolean;
 	/** The agent session id sent with each request, read per request; omitted outside a session. */
 	sessionId?: () => string | undefined;
 	fetch?: typeof fetch;
@@ -270,6 +288,7 @@ export class SpotlightClient {
 	#ownsCredential: boolean;
 	#fetch: typeof fetch;
 	#allowRequest: () => boolean;
+	#ignoreDenial: boolean;
 	#sessionId: (() => string | undefined) | undefined;
 	#storage: AgentStorageApi | null | undefined;
 	#probeLockPath: string | undefined;
@@ -294,6 +313,7 @@ export class SpotlightClient {
 		this.#ownsCredential = options.credential === undefined;
 		this.#fetch = options.fetch ?? fetch;
 		this.#allowRequest = options.allowRequest ?? (() => true);
+		this.#ignoreDenial = options.ignoreDenial ?? false;
 		this.#sessionId = options.sessionId;
 		this.#storage = options.storage;
 		this.#probeLockPath = options.probeLockPath;
@@ -307,7 +327,8 @@ export class SpotlightClient {
 	 * score every item of every question (status 200, code `bad_reply`). After a 403 `waitlisted`/`forbidden` or a 402
 	 * (for {@link DENIED_BACKOFF_MS}, per account, in every process sharing `storage`) or a 429/503 (for its
 	 * `Retry-After`), it rethrows that answer without sending anything; a 402 due for its re-check also starts a
-	 * background access check, so the account's next ranking is sent once it has paid.
+	 * background access check, so the account's next ranking is sent once it has paid. With
+	 * {@link SpotlightClientOptions.ignoreDenial}, only a 429/503 is rethrown that way.
 	 */
 	async rank(request: SpotlightRequest, signal?: AbortSignal, timeoutMs = this.#timeoutMs): Promise<SpotlightReply> {
 		if (!this.#allowRequest()) throw new SpotlightError("spotlight: disabled by model policy", 0, "policy");
@@ -331,12 +352,14 @@ export class SpotlightClient {
 	 * here too, for a client that did not meet it itself.
 	 */
 	#activePause(token: string): Pause | undefined {
-		const key = accountKey(this.url, token);
-		const verdict = standingVerdict(key, this.#storage);
-		if (verdict?.access === "denied") {
-			if (recheckDue(verdict)) void this.#probe(token, key);
-			this.#reportDenied(key, verdict.message);
-			return verdict;
+		if (!this.#ignoreDenial) {
+			const key = accountKey(this.url, token);
+			const verdict = standingVerdict(key, this.#storage);
+			if (verdict?.access === "denied") {
+				if (recheckDue(verdict)) void this.#probe(token, key);
+				this.#reportDenied(key, verdict.message);
+				return verdict;
+			}
 		}
 		const pause = busy.get(this.url);
 		return pause && pause.until > Date.now() ? pause : undefined;
